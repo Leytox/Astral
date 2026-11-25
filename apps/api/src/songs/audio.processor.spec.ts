@@ -22,29 +22,24 @@ describe('AudioProcessor', () => {
 
   it('delegates to audioService.processAudio with the job data', async () => {
     mockAudioService.processAudio.mockResolvedValue(undefined);
-    const job = { data: { path: '/tmp/source.flac', name: 'song-1' } };
+    const job = {
+      data: { key: 'source-key', name: 'song-1', quality: 'high' },
+    };
 
     await processor.process(job as any);
 
     expect(mockAudioService.processAudio).toHaveBeenCalledWith(
-      '/tmp/source.flac',
+      'source-key',
       'song-1',
+      'high',
     );
+    expect(mockAudioService.processAudio).toHaveBeenCalledTimes(1);
   });
 
-  it('rethrows when processAudio fails', async () => {
-    const consoleSpy = jest
-      .spyOn(console, 'error')
-      .mockImplementation(() => {});
+  it('lets BullMQ retry when processAudio fails', async () => {
     mockAudioService.processAudio.mockRejectedValue(new Error('boom'));
-    const job = { data: { path: '/tmp/source.flac', name: 'song-1' } };
+    const job = { data: { key: 'song-1', name: 'song-1', quality: 'medium' } };
 
     await expect(processor.process(job as any)).rejects.toThrow('boom');
-
-    expect(consoleSpy).toHaveBeenCalledWith(
-      'Error processing audio:',
-      expect.any(Error),
-    );
-    consoleSpy.mockRestore();
   });
 });

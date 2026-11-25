@@ -11,7 +11,7 @@ services:
     env_file:
       - apps/api/.env.docker
     volumes:
-      - ./:/app
+      - ./apps/api:/app/apps/api
       - /app/node_modules
       - /app/apps/api/node_modules
       - /app/packages/types/node_modules
@@ -23,6 +23,21 @@ services:
       minio:
         condition: service_started
       loki:
+        condition: service_started
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: production
+    restart: always
+    command: ['bun', 'dist/worker.js']
+    env_file:
+      - apps/api/.env.docker
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
         condition: service_started
 
   mailpit:

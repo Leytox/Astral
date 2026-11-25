@@ -1,5 +1,6 @@
 services:
   api:
+    image: astral-api:local
     restart: always
     build:
       context: .
@@ -18,6 +19,21 @@ services:
         condition: service_started
       loki:
         condition: service_started
+
+  worker:
+    image: astral-api:local
+    pull_policy: never
+    restart: always
+    command: ['bun', 'dist/worker.js']
+    env_file:
+      - apps/api/.env.docker
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
 
   mailpit:
     image: axllent/mailpit:latest

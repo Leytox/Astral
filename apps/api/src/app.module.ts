@@ -1,5 +1,4 @@
 import KeyvRedis from '@keyv/redis';
-import { BullModule } from '@nestjs/bullmq';
 import { CacheModule } from '@nestjs/cache-manager';
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -22,6 +21,7 @@ import { EventsModule } from './events/events.module';
 import { GenresModule } from './genres/genres.module';
 import { HealthModule } from './health/health.module';
 import { PlaylistsModule } from './playlists/playlists.module';
+import { QueuesModule } from './queues/queues.module';
 import { SearchModule } from './search/search.module';
 import { SongsModule } from './songs/songs.module';
 import { UploadModule } from './upload/upload.module';
@@ -29,6 +29,7 @@ import { UsersModule } from './users/users.module';
 
 @Module({
   imports: [
+    QueuesModule,
     PrismaModule,
     UploadModule,
     EmailModule,
@@ -96,22 +97,6 @@ import { UsersModule } from './users/users.module';
         ttl: 60 * 1000,
       }),
       isGlobal: true,
-    }),
-    BullModule.forRootAsync({
-      inject: [ConfigService],
-      useFactory: (config: ConfigService) => ({
-        connection: {
-          host: config.get<string>('REDIS_HOST'),
-          port: Number(config.get<string>('REDIS_PORT')),
-          maxRetriesPerRequest: null,
-        },
-        defaultJobOptions: {
-          attempts: 3,
-          backoff: { type: 'exponential', delay: 3000 },
-          removeOnComplete: 1000,
-          removeOnFail: 5000,
-        },
-      }),
     }),
   ],
   providers: [

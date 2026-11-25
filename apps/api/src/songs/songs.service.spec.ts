@@ -10,13 +10,14 @@ import {
 } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { fileTypeFromFile } from 'file-type';
-import { copyFile, unlink } from 'fs/promises';
+import { createReadStream } from 'fs';
+import { unlink } from 'fs/promises';
 import { Readable } from 'stream';
 
 import { AUDIO_QUALITIES } from '../common/consts';
 import { PrismaService } from '../database/prisma.service';
+import { SseService } from '../events/sse.service';
 import { PresignService } from '../upload/presign.service';
-import { UploadService } from '../upload/upload.service';
 import { SongsService } from './songs.service';
 
 jest.mock('file-type', () => ({
@@ -26,12 +27,16 @@ jest.mock('file-type', () => ({
 
 jest.mock('fs/promises', () => ({
   ...jest.requireActual('fs/promises'),
-  copyFile: jest.fn(),
   unlink: jest.fn(),
 }));
 
+jest.mock('fs', () => ({
+  ...jest.requireActual('fs'),
+  createReadStream: jest.fn(),
+}));
+
 const mockFileTypeFromFile = fileTypeFromFile as unknown as jest.Mock;
-const mockCopyFile = copyFile as unknown as jest.Mock;
+const mockCreateReadStream = createReadStream as unknown as jest.Mock;
 const mockUnlink = unlink as unknown as jest.Mock;
 
 describe('SongsService', () => {
@@ -53,18 +58,19 @@ describe('SongsService', () => {
       deleteMany: jest.fn(),
     },
   };
-  const mockUploadService = { uploadFile: jest.fn() };
   const mockPresignService = {
     getSongPlayUrl: jest.fn(),
     getImageUrl: jest.fn(),
   };
-  const mockAudioQueue = { add: jest.fn() };
+  const mockAudioQueue = { addBulk: jest.fn() };
   const mockS3 = {
     getObject: jest.fn(),
     headObject: jest.fn(),
+    putObject: jest.fn(),
     deleteObject: jest.fn(),
   };
   const mockCacheManager = { get: jest.fn(), set: jest.fn(), del: jest.fn() };
+  const mockSseService = { emitToUser: jest.fn() };
 
   const song = {
     id: 'song-1',
@@ -85,11 +91,11 @@ describe('SongsService', () => {
       providers: [
         SongsService,
         { provide: PrismaService, useValue: mockDb },
-        { provide: UploadService, useValue: mockUploadService },
         { provide: PresignService, useValue: mockPresignService },
         { provide: getQueueToken('audio'), useValue: mockAudioQueue },
         { provide: 'default_S3ModuleConnectionToken', useValue: mockS3 },
         { provide: CACHE_MANAGER, useValue: mockCacheManager },
+        { provide: SseService, useValue: mockSseService },
       ],
     }).compile();
 
@@ -282,9 +288,10 @@ describe('SongsService', () => {
       mockDb.album.findUnique.mockResolvedValue({ id: 'album-1' });
       mockDb.song.findFirst.mockResolvedValue(null);
       mockDb.song.create.mockResolvedValue({ id: 'song-1' });
-      mockCopyFile.mockResolvedValue(undefined);
-      mockAudioQueue.add.mockResolvedValue(undefined);
-      mockUploadService.uploadFile.mockResolvedValue(undefined);
+      mockCreateReadStream.mockReturnValue(Readable.from(['audio']));
+      mockS3.putObject.mockResolvedValue(undefined);
+      mockAudioQueue.addBulk.mockResolvedValue([]);
+      mockSseService.emitToUser.mockResolvedValue(undefined);
       mockUnlink.mockResolvedValue(undefined);
     });
 
@@ -324,7 +331,7 @@ describe('SongsService', () => {
       expect(mockDb.song.create).not.toHaveBeenCalled();
     });
 
-    it('creates the song, copies the file, queues a convert job, uploads to S3 and invalidates the album cache', async () => {
+    it('uploads the source to S3 before queuing each quality, notifies the user and invalidates the album cache', async () => {
       const result = await service.upload(file, user as any, body);
 
       expect(mockDb.album.findUnique).toHaveBeenCalledWith({
@@ -341,20 +348,26 @@ describe('SongsService', () => {
           duration: 120,
         },
       });
-      expect(mockCopyFile).toHaveBeenCalledWith(
-        file.path,
-        expect.stringContaining('song-1'),
-      );
-      expect(mockAudioQueue.add).toHaveBeenCalledWith('convert', {
-        path: expect.stringContaining('song-1'),
-        name: 'song-1',
+      expect(mockCreateReadStream).toHaveBeenCalledWith(file.path);
+      expect(mockS3.putObject).toHaveBeenCalledWith({
+        Bucket: 'songs',
+        Key: 'song-1',
+        Body: mockCreateReadStream.mock.results[0].value,
+        ContentType: 'audio/flac',
       });
-      expect(mockUploadService.uploadFile).toHaveBeenCalledWith(
-        file.path,
-        'song-1',
-        'audio/flac',
-        'songs',
+      expect(mockAudioQueue.addBulk).toHaveBeenCalledWith(
+        AUDIO_QUALITIES.map(({ name: quality }) => ({
+          name: 'convert',
+          data: { key: 'song-1', name: 'song-1', quality },
+        })),
+      );
+      expect(mockS3.putObject.mock.invocationCallOrder[0]).toBeLessThan(
+        mockAudioQueue.addBulk.mock.invocationCallOrder[0],
+      );
+      expect(mockSseService.emitToUser).toHaveBeenCalledWith(
         'user-1',
+        'upload:success',
+        { message: 'Song uploaded successfully' },
       );
       expect(mockCacheManager.del).toHaveBeenCalledWith(
         'albums:detail:album-1',
@@ -363,22 +376,35 @@ describe('SongsService', () => {
         id: 'song-1',
         message: 'Song uploaded successfully',
       });
-      // the original upload is always cleaned up; the conversion source is kept
       expect(mockUnlink).toHaveBeenCalledTimes(1);
       expect(mockUnlink).toHaveBeenCalledWith(file.path);
     });
 
-    it('cleans up both files when queueing the convert job fails', async () => {
-      mockAudioQueue.add.mockRejectedValue(new Error('queue down'));
+    it('cleans up the local source when queuing the S3 conversion jobs fails', async () => {
+      mockAudioQueue.addBulk.mockRejectedValue(new Error('queue down'));
 
       await expect(
         service.upload(file, user as any, body as any),
       ).rejects.toThrow('queue down');
+      expect(mockS3.putObject).toHaveBeenCalled();
       expect(mockUnlink).toHaveBeenCalledWith(file.path);
-      expect(mockUnlink).toHaveBeenCalledWith(
-        expect.stringContaining('song-1'),
-      );
+      expect(mockUnlink).toHaveBeenCalledTimes(1);
+      expect(mockSseService.emitToUser).not.toHaveBeenCalled();
       expect(mockCacheManager.del).not.toHaveBeenCalled();
+    });
+
+    it('cleans up the local source without queuing jobs when its S3 upload fails', async () => {
+      mockS3.putObject.mockRejectedValue(new Error('storage down'));
+
+      await expect(service.upload(file, user as any, body)).rejects.toThrow(
+        'storage down',
+      );
+
+      expect(mockAudioQueue.addBulk).not.toHaveBeenCalled();
+      expect(mockSseService.emitToUser).not.toHaveBeenCalled();
+      expect(mockCacheManager.del).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledTimes(1);
+      expect(mockUnlink).toHaveBeenCalledWith(file.path);
     });
   });
 

@@ -74,7 +74,7 @@ describe('EmailService', () => {
   });
 
   describe('resetPassword', () => {
-    it('queues a reset password job with the token and username', async () => {
+    it('queues a reset password job with an absolute reset URL and username', async () => {
       await service.resetPassword('reset-token', 'john@example.com', 'johndoe');
 
       expect(mockEmailQueue.add).toHaveBeenCalledWith('resetPassword', {
@@ -83,7 +83,7 @@ describe('EmailService', () => {
         subject: 'Password Reset',
         template: './password-reset',
         context: {
-          token: 'reset-token',
+          reset_url: 'https://astral.example.com/reset-password/reset-token',
           username: 'johndoe',
         },
       });

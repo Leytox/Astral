@@ -1,82 +1,78 @@
-import { getQueueToken } from '@nestjs/bullmq';
 import { Test } from '@nestjs/testing';
-import { copyFile, writeFile } from 'fs/promises';
+import { getS3ConnectionToken } from 'nestjs-s3';
 
 import { UploadService } from './upload.service';
-
-jest.mock('fs/promises', () => ({
-  ...jest.requireActual('fs/promises'),
-  writeFile: jest.fn(),
-  copyFile: jest.fn(),
-}));
-
-const mockWriteFile = writeFile as unknown as jest.Mock;
-const mockCopyFile = copyFile as unknown as jest.Mock;
 
 describe('UploadService', () => {
   let service: UploadService;
 
-  const mockUploadQueue = { add: jest.fn() };
+  const mockS3 = { putObject: jest.fn() };
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockS3.putObject.mockResolvedValue({});
+
     const moduleRef = await Test.createTestingModule({
       providers: [
         UploadService,
-        { provide: getQueueToken('upload'), useValue: mockUploadQueue },
+        { provide: getS3ConnectionToken('default'), useValue: mockS3 },
       ],
     }).compile();
 
     service = moduleRef.get(UploadService);
   });
 
-  it('writes a Buffer source to a temp file and queues the upload', async () => {
-    mockWriteFile.mockResolvedValue(undefined);
-    const buffer = Buffer.from('audio-bytes');
+  it('uploads the Buffer directly to the requested bucket and key', async () => {
+    const buffer = Buffer.from('image-bytes');
 
-    await service.uploadFile(
-      buffer,
-      'song-1.flac',
-      'audio/flac',
-      'songs',
-      'user-1',
-    );
+    await expect(
+      service.uploadFile(buffer, 'avatar.webp', 'image/webp', 'avatars'),
+    ).resolves.toBeUndefined();
 
-    expect(mockWriteFile).toHaveBeenCalledWith(
-      expect.stringContaining('song-1.flac'),
-      buffer,
-    );
-    expect(mockUploadQueue.add).toHaveBeenCalledWith('upload', {
-      Bucket: 'songs',
-      Key: 'song-1.flac',
-      ContentType: 'audio/flac',
-      tempPath: expect.stringContaining('song-1.flac'),
-      userId: 'user-1',
+    expect(mockS3.putObject).toHaveBeenCalledTimes(1);
+    expect(mockS3.putObject).toHaveBeenCalledWith({
+      Bucket: 'avatars',
+      Key: 'avatar.webp',
+      Body: buffer,
+      ContentType: 'image/webp',
     });
-    expect(mockCopyFile).not.toHaveBeenCalled();
   });
 
-  it('copies a string source to a temp file and queues the upload', async () => {
-    mockCopyFile.mockResolvedValue(undefined);
-
-    await service.uploadFile(
-      '/tmp/source.flac',
-      'song-1.flac',
-      'audio/flac',
-      'songs',
+  it('waits for S3 to finish before completing the upload', async () => {
+    let finishUpload!: () => void;
+    mockS3.putObject.mockReturnValue(
+      new Promise<void>((resolve) => {
+        finishUpload = resolve;
+      }),
     );
-
-    expect(mockCopyFile).toHaveBeenCalledWith(
-      '/tmp/source.flac',
-      expect.stringContaining('upload-song-1.flac'),
+    const completed = jest.fn();
+    const upload = service.uploadFile(
+      Buffer.from('image-bytes'),
+      'cover.png',
+      'image/png',
+      'covers',
     );
-    expect(mockUploadQueue.add).toHaveBeenCalledWith('upload', {
-      Bucket: 'songs',
-      Key: 'song-1.flac',
-      ContentType: 'audio/flac',
-      tempPath: expect.stringContaining('upload-song-1.flac'),
-      userId: undefined,
-    });
-    expect(mockWriteFile).not.toHaveBeenCalled();
+    void upload.then(completed);
+
+    await Promise.resolve();
+    expect(completed).not.toHaveBeenCalled();
+
+    finishUpload();
+    await upload;
+    expect(completed).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects when S3 fails instead of reporting a successful upload', async () => {
+    const error = new Error('S3 unavailable');
+    mockS3.putObject.mockRejectedValue(error);
+
+    await expect(
+      service.uploadFile(
+        Buffer.from('image-bytes'),
+        'cover.png',
+        'image/png',
+        'covers',
+      ),
+    ).rejects.toBe(error);
   });
 });

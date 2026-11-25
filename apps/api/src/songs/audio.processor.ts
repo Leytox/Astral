@@ -1,5 +1,5 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Job } from 'bullmq';
+import type { Job } from 'bullmq';
 
 import { AudioService } from './audio.service';
 
@@ -9,13 +9,10 @@ export class AudioProcessor extends WorkerHost {
     super();
   }
 
-  async process(job: Job<{ path: string; name: string }>): Promise<void> {
-    try {
-      const { path, name } = job.data;
-      await this.audioService.processAudio(path, name);
-    } catch (error) {
-      console.error('Error processing audio:', error);
-      throw error;
-    }
+  async process(
+    job: Job<{ key: string; name: string; quality: string }>,
+  ): Promise<void> {
+    const { key, name, quality } = job.data;
+    await this.audioService.processAudio(key, name, quality);
   }
 }

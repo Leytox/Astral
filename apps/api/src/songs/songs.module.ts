@@ -2,10 +2,9 @@ import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 
 import { AuthModule } from '../auth/auth.module';
+import { SseService } from '../events/sse.service';
+import { PresignService } from '../upload/presign.service';
 import { UploadModule } from '../upload/upload.module';
-import { AudioProcessor } from './audio.processor';
-import { AudioService } from './audio.service';
-import { SongProcessingService } from './song-processing.service';
 import { SongsController } from './songs.controller';
 import { SongsService } from './songs.service';
 
@@ -13,7 +12,7 @@ import { SongsService } from './songs.service';
   imports: [
     UploadModule,
     BullModule.registerQueue({
-      name: 'audio-v2',
+      name: 'audio',
       defaultJobOptions: {
         attempts: 3,
         backoff: { type: 'exponential', delay: 2000 },
@@ -24,12 +23,7 @@ import { SongsService } from './songs.service';
     AuthModule,
   ],
   controllers: [SongsController],
-  providers: [
-    SongsService,
-    AudioService,
-    AudioProcessor,
-    SongProcessingService,
-  ],
+  providers: [SongsService, SseService, PresignService],
   exports: [SongsService],
 })
 export class SongsModule {}

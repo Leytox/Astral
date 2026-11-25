@@ -32,8 +32,10 @@ import * as Joi from 'joi';
         LOKI_HOST: Joi.string().uri().required(),
       }),
       validationOptions: {
-        allowUnknown: true,
-        abortEarly: true,
+        libraryOptions: {
+          allowUnknown: true,
+          abortEarly: true,
+        },
       },
     }),
   ],

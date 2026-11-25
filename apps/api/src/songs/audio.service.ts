@@ -1,74 +1,67 @@
-import { InjectQueue } from '@nestjs/bullmq';
-import { Injectable, Logger } from '@nestjs/common';
-import { Queue } from 'bullmq';
-import { spawn } from 'child_process';
-import { randomUUID } from 'crypto';
-import { unlink } from 'fs/promises';
-import { tmpdir } from 'os';
-import { join } from 'path';
+import { Injectable } from '@nestjs/common';
+import { InjectS3, type S3 } from 'nestjs-s3';
+import { execFile } from 'node:child_process';
+import { createReadStream, createWriteStream } from 'node:fs';
+import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { promisify } from 'node:util';
 
 import { AUDIO_QUALITIES } from '../common/consts';
 
+const ffmpeg = promisify(execFile);
+
 @Injectable()
 export class AudioService {
-  constructor(@InjectQueue('upload') private readonly uploadQueue: Queue) {}
-  private readonly logger = new Logger(AudioService.name);
+  constructor(@InjectS3() private readonly s3: S3) {}
 
-  /**
-   * Process an audio file and upload it to the queue
-   * @param path The file path
-   * @param name The file name
-   * @returns {Promise<void>}
-   */
-  async processAudio(path: string, name: string): Promise<void> {
+  async processAudio(
+    key: string,
+    name: string,
+    quality: string,
+  ): Promise<void> {
+    const preset = AUDIO_QUALITIES.find((item) => item.name === quality);
+    if (!preset) throw new Error(`Unsupported audio quality: ${quality}`);
+
+    const dir = await mkdtemp(join(tmpdir(), 'astral-audio-'));
+    const input = join(dir, 'original');
+    const output = join(dir, 'converted.m4a');
+
     try {
-      for (const quality of AUDIO_QUALITIES) {
-        const outputFilename = `${Date.now()}-${randomUUID()}-${name}.${quality.name}.m4a`;
-        const outputPath = join(tmpdir(), outputFilename);
-        let uploadJobQueued = false;
-
-        try {
-          await new Promise<void>((resolve, reject) => {
-            const ffmpeg = spawn('ffmpeg', [
-              '-y',
-              '-i',
-              path,
-              '-vn',
-              '-c:a',
-              'aac',
-              '-b:a',
-              quality.bitrate,
-              '-movflags',
-              '+faststart',
-              outputPath,
-            ]);
-
-            ffmpeg.on('error', (err) => reject(err));
-            ffmpeg.on('close', (code) => {
-              if (code === 0) resolve();
-              else reject(new Error(`ffmpeg exited with code ${code}`));
-            });
-          });
-
-          // enqueue upload job for the converted file
-          await this.uploadQueue.add('upload', {
-            Bucket: 'songs',
-            Key: `${name}-${quality.name}.m4a`,
-            ContentType: 'audio/mp4',
-            tempPath: outputPath,
-          });
-          uploadJobQueued = true;
-        } finally {
-          if (!uploadJobQueued) {
-            await unlink(outputPath).catch(() => {});
-          }
-        }
+      const { Body } = await this.s3.getObject({ Bucket: 'songs', Key: key });
+      if (!(Body instanceof Readable)) {
+        throw new Error('S3 did not return an audio stream');
       }
-    } catch (error: any) {
-      this.logger.error(error);
-      throw error;
+
+      await pipeline(Body, createWriteStream(input));
+
+      await ffmpeg('ffmpeg', [
+        '-nostdin',
+        '-v',
+        'error',
+        '-i',
+        input,
+        '-vn',
+        '-c:a',
+        'aac',
+        '-b:a',
+        preset.bitrate,
+        '-movflags',
+        '+faststart',
+        output,
+      ]);
+
+      await this.s3.putObject({
+        Bucket: 'songs',
+        Key: `${name}-${quality}.m4a`,
+        Body: createReadStream(output),
+        ContentLength: (await stat(output)).size,
+        ContentType: 'audio/mp4',
+      });
     } finally {
-      await unlink(path).catch(() => {});
+      await rm(dir, { recursive: true, force: true });
     }
   }
 }

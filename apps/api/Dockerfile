@@ -18,7 +18,10 @@ COPY packages/eslint-config/package.json packages/eslint-config/package.json
 
 RUN bun install --frozen-lockfile --ignore-scripts
 
-COPY . .
+COPY apps/api/ ./apps/api/
+COPY packages/types/ ./packages/types/
+COPY packages/typescript-config/ ./packages/typescript-config/
+COPY packages/eslint-config/ ./packages/eslint-config/
 
 WORKDIR /app/apps/api
 RUN DATABASE_URL="postgresql://placeholder:placeholder@localhost:5432/placeholder" bunx prisma generate

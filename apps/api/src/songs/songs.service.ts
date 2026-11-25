@@ -14,20 +14,19 @@ import type { AccessJwtPayload, AudioQuality } from '@repo/types';
 import { Queue } from 'bullmq';
 import type { Response } from 'express';
 import { fileTypeFromFile } from 'file-type';
-import { copyFile, unlink } from 'fs/promises';
+import { createReadStream } from 'fs';
+import { unlink } from 'fs/promises';
 import type { S3 } from 'nestjs-s3';
 import { InjectS3 } from 'nestjs-s3';
-import { tmpdir } from 'os';
-import { join } from 'path';
 import { Readable } from 'stream';
 
 import { AUDIO_QUALITIES } from '../common/consts';
 import { MessageResponseDto } from '../common/dto/message-response.dto';
 import { PaginationDto } from '../common/dto/pagination.dto';
 import { PrismaService } from '../database/prisma.service';
+import { SseService } from '../events/sse.service';
 import { Song } from '../generated/prisma/client';
 import { PresignService } from '../upload/presign.service';
-import { UploadService } from '../upload/upload.service';
 import { EditSongDto } from './dto/edit.dto';
 import { UploadSongDto } from './dto/upload.dto';
 
@@ -35,11 +34,11 @@ import { UploadSongDto } from './dto/upload.dto';
 export class SongsService {
   constructor(
     private readonly db: PrismaService,
-    private readonly uploadService: UploadService,
     private readonly presignService: PresignService,
     @InjectQueue('audio') private readonly audioQueue: Queue,
     @InjectS3() private readonly s3: S3,
     @Inject(CACHE_MANAGER) private cacheManager: Cache,
+    private readonly sseService: SseService,
   ) {}
 
   private async validatePlayable(id: string): Promise<Song> {
@@ -142,9 +141,6 @@ export class SongsService {
     user: AccessJwtPayload,
     body: UploadSongDto,
   ): Promise<MessageResponseDto & { id: string }> {
-    let conversionSourcePath: string | undefined;
-    let conversionJobQueued = false;
-
     try {
       const type = await fileTypeFromFile(file.path);
       if (
@@ -176,30 +172,28 @@ export class SongsService {
         },
       });
 
-      conversionSourcePath = join(tmpdir(), `${Date.now()}-${song.id}`);
-      await copyFile(file.path, conversionSourcePath);
-      await this.audioQueue.add('convert', {
-        path: conversionSourcePath,
-        name: song.id,
+      const readableStream = createReadStream(file.path);
+      await this.s3.putObject({
+        Bucket: 'songs',
+        Key: song.id,
+        Body: readableStream,
+        ContentType: type.mime,
       });
-      conversionJobQueued = true;
-
-      await this.uploadService.uploadFile(
-        file.path,
-        song.id,
-        type.mime,
-        'songs',
-        user.sub,
+      await this.audioQueue.addBulk(
+        AUDIO_QUALITIES.map(({ name: quality }) => ({
+          name: 'convert',
+          data: { key: song.id, name: song.id, quality },
+        })),
       );
 
+      await this.sseService.emitToUser(user.sub, 'upload:success', {
+        message: 'Song uploaded successfully',
+      });
       await this.cacheManager.del(`albums:detail:${body.albumId}`);
 
       return { id: song.id, message: 'Song uploaded successfully' };
     } finally {
       await unlink(file.path).catch(() => {});
-      if (conversionSourcePath && !conversionJobQueued) {
-        await unlink(conversionSourcePath).catch(() => {});
-      }
     }
   }
 

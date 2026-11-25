@@ -21,7 +21,7 @@ export class PresignService {
     expiresIn = 300,
   ): Promise<string> {
     const key = quality !== 'lossless' ? `${songId}-${quality}.m4a` : songId;
-    return getSignedUrl(
+    return await getSignedUrl(
       this.s3,
       new GetObjectCommand({
         Bucket: 'songs',

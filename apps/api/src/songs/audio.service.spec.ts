@@ -1,119 +1,99 @@
-import { getQueueToken } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
-import { spawn } from 'child_process';
-import { EventEmitter } from 'events';
-import { unlink } from 'fs/promises';
+import type { S3 } from 'nestjs-s3';
+import { execFile } from 'node:child_process';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { Readable } from 'node:stream';
 
-import { AUDIO_QUALITIES } from '../common/consts';
 import { AudioService } from './audio.service';
 
-jest.mock('child_process', () => ({ spawn: jest.fn() }));
+jest.mock('node:child_process', () => ({ execFile: jest.fn() }));
 
-jest.mock('fs/promises', () => ({
-  ...jest.requireActual('fs/promises'),
-  unlink: jest.fn(),
-}));
-
-const mockSpawn = spawn as unknown as jest.Mock;
-const mockUnlink = unlink as unknown as jest.Mock;
+const mockExecFile = execFile as unknown as jest.MockedFunction<
+  (
+    command: string,
+    args: string[],
+    callback: (error: Error | null, stdout?: string, stderr?: string) => void,
+  ) => ReturnType<typeof execFile>
+>;
 
 describe('AudioService', () => {
-  let service: AudioService;
+  const source = Buffer.from('original WAV');
+  const converted = Buffer.from('converted audio');
+  const scratchDirectories = new Set<string>();
+  const storage = {
+    getObject: jest.fn(),
+    putObject: jest.fn(),
+  };
+  const service = new AudioService(storage as unknown as S3);
 
-  const mockUploadQueue = { add: jest.fn() };
+  beforeEach(() => {
+    jest.resetAllMocks();
+    storage.getObject.mockImplementation(async () => ({
+      Body: Readable.from([source]),
+    }));
+    storage.putObject.mockImplementation(async ({ Body, ContentLength }) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of Body) chunks.push(chunk);
+      expect(Buffer.concat(chunks)).toEqual(converted);
+      expect(ContentLength).toBe(converted.length);
+    });
+    mockExecFile.mockImplementation((_command, args, callback) => {
+      const input = args[args.indexOf('-i') + 1];
+      const output = args[args.length - 1];
+      scratchDirectories.add(dirname(output));
 
-  beforeEach(async () => {
-    jest.clearAllMocks();
-    const moduleRef = await Test.createTestingModule({
-      providers: [
-        AudioService,
-        { provide: getQueueToken('upload'), useValue: mockUploadQueue },
-      ],
-    }).compile();
+      void readFile(input)
+        .then((contents) => {
+          expect(contents).toEqual(source);
+          return writeFile(output, converted);
+        })
+        .then(() => callback(null, '', ''), callback);
 
-    service = moduleRef.get(AudioService);
+      return {} as ReturnType<typeof execFile>;
+    });
   });
 
-  it('spawns ffmpeg for every quality, resolves on close code 0 and queues an upload job per output', async () => {
-    mockSpawn.mockImplementation(() => {
-      const emitter = new EventEmitter();
-      setImmediate(() => emitter.emit('close', 0));
-      return emitter;
-    });
-    mockUploadQueue.add.mockResolvedValue(undefined);
-    mockUnlink.mockResolvedValue(undefined);
-
-    await service.processAudio('/tmp/source.flac', 'song-1');
-
-    expect(mockSpawn).toHaveBeenCalledTimes(AUDIO_QUALITIES.length);
-    AUDIO_QUALITIES.forEach((quality, index) => {
-      const [command, args] = mockSpawn.mock.calls[index];
-      expect(command).toBe('ffmpeg');
-      expect(args).toContain('-i');
-      expect(args).toContain('/tmp/source.flac');
-      expect(args).toContain(quality.bitrate);
-      expect(args[args.length - 1]).toMatch(
-        new RegExp(`${quality.name}\\.m4a$`),
-      );
-    });
-
-    expect(mockUploadQueue.add).toHaveBeenCalledTimes(AUDIO_QUALITIES.length);
-    AUDIO_QUALITIES.forEach((quality) => {
-      expect(mockUploadQueue.add).toHaveBeenCalledWith('upload', {
-        Bucket: 'songs',
-        Key: `song-1-${quality.name}.m4a`,
-        ContentType: 'audio/mp4',
-        tempPath: expect.stringMatching(new RegExp(`${quality.name}\\.m4a$`)),
-      });
-    });
-
-    // outputs are kept once their upload jobs are queued; only the source is removed
-    expect(mockUnlink).toHaveBeenCalledTimes(1);
-    expect(mockUnlink).toHaveBeenCalledWith('/tmp/source.flac');
+  afterEach(async () => {
+    await Promise.all(
+      [...scratchDirectories].map((dir) =>
+        rm(dir, { recursive: true, force: true }),
+      ),
+    );
+    scratchDirectories.clear();
   });
 
-  it('rejects when ffmpeg exits non-zero, cleans up the output file and unlinks the source', async () => {
-    const loggerSpy = jest
-      .spyOn(Logger.prototype, 'error')
-      .mockImplementation(() => {});
-    const emitter = new EventEmitter();
-    mockSpawn.mockReturnValue(emitter);
-    mockUnlink.mockResolvedValue(undefined);
+  it('isolates concurrent conversions and uploads both qualities directly', async () => {
+    await Promise.all([
+      service.processAudio('original-key', 'song-1', 'low'),
+      service.processAudio('original-key', 'song-1', 'high'),
+    ]);
 
-    const promise = service.processAudio('/tmp/source.flac', 'song-1');
-    emitter.emit('close', 1);
-
-    await expect(promise).rejects.toThrow('ffmpeg exited with code 1');
-
-    expect(mockSpawn).toHaveBeenCalledTimes(1);
-    expect(mockUploadQueue.add).not.toHaveBeenCalled();
-    const outputPath =
-      mockSpawn.mock.calls[0][1][mockSpawn.mock.calls[0][1].length - 1];
-    expect(mockUnlink).toHaveBeenCalledWith(outputPath);
-    expect(mockUnlink).toHaveBeenCalledWith('/tmp/source.flac');
-    loggerSpy.mockRestore();
+    expect(scratchDirectories.size).toBe(2);
+    expect(storage.getObject.mock.calls).toEqual([
+      [{ Bucket: 'songs', Key: 'original-key' }],
+      [{ Bucket: 'songs', Key: 'original-key' }],
+    ]);
+    expect(
+      storage.putObject.mock.calls.map(([data]) => data.Key).sort(),
+    ).toEqual(['song-1-high.m4a', 'song-1-low.m4a']);
+    for (const dir of scratchDirectories) {
+      await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
   });
 
-  it('rejects when ffmpeg emits an error event, cleans up the output file and unlinks the source', async () => {
-    const loggerSpy = jest
-      .spyOn(Logger.prototype, 'error')
-      .mockImplementation(() => {});
-    const emitter = new EventEmitter();
-    mockSpawn.mockReturnValue(emitter);
-    mockUnlink.mockResolvedValue(undefined);
+  it('rejects failed uploads, cleans up, and can download the original again', async () => {
+    storage.putObject.mockRejectedValueOnce(new Error('S3 unavailable'));
 
-    const promise = service.processAudio('/tmp/source.flac', 'song-1');
-    emitter.emit('error', new Error('ENOENT'));
+    await expect(
+      service.processAudio('original-key', 'song-1', 'low'),
+    ).rejects.toThrow('S3 unavailable');
+    for (const dir of scratchDirectories) {
+      await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
 
-    await expect(promise).rejects.toThrow('ENOENT');
-
-    expect(mockSpawn).toHaveBeenCalledTimes(1);
-    expect(mockUploadQueue.add).not.toHaveBeenCalled();
-    const outputPath =
-      mockSpawn.mock.calls[0][1][mockSpawn.mock.calls[0][1].length - 1];
-    expect(mockUnlink).toHaveBeenCalledWith(outputPath);
-    expect(mockUnlink).toHaveBeenCalledWith('/tmp/source.flac');
-    loggerSpy.mockRestore();
+    await expect(
+      service.processAudio('original-key', 'song-1', 'low'),
+    ).resolves.toBeUndefined();
+    expect(storage.getObject).toHaveBeenCalledTimes(2);
   });
 });
