@@ -56,7 +56,12 @@ import { UsersModule } from './users/users.module';
         pinoHttp: {
           level: config.get('NODE_ENV') === 'production' ? 'info' : 'debug',
           genReqId: (req) => req.headers['x-request-id'] ?? crypto.randomUUID(),
-          redact: ['req.headers.authorization', 'req.headers.cookie'],
+          redact: [
+            'req.headers.authorization',
+            'req.headers.cookie',
+            'req.headers["set-cookie"]',
+            'res.headers["set-cookie"]',
+          ],
           customProps: (req) => ({
             userId: (req as { user?: { sub?: string } }).user?.sub,
           }),

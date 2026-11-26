@@ -186,11 +186,11 @@ export class SongsService {
         })),
       );
 
+      await this.cacheManager.del(`albums:detail:${body.albumId}`);
+
       await this.sseService.emitToUser(user.sub, 'upload:success', {
         message: 'Song uploaded successfully',
       });
-      await this.cacheManager.del(`albums:detail:${body.albumId}`);
-
       return { id: song.id, message: 'Song uploaded successfully' };
     } finally {
       await unlink(file.path).catch(() => {});
