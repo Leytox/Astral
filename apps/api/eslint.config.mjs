@@ -29,6 +29,8 @@ export default tseslint.config(
       '@typescript-eslint/no-explicit-any': 'off',
       '@typescript-eslint/no-floating-promises': 'error',
       '@typescript-eslint/no-unsafe-argument': 'warn',
+      // The Prettier plugin sorts imports using the root configuration.
+      'simple-import-sort/imports': 'off',
       'prettier/prettier': ['error', { endOfLine: 'auto' }],
     },
   },

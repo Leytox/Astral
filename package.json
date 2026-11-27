@@ -1,6 +1,6 @@
 {
   "dependencies": {
-    "@trivago/prettier-plugin-sort-imports": "^6.0.2",
+    "@trivago/prettier-plugin-sort-imports": "^6.0.3",
     "eslint-plugin-simple-import-sort": "^14.0.0"
   },
   "optionalDependencies": {
@@ -34,10 +34,10 @@
     "@commitlint/config-workspace-scopes": "^21.2.0",
     "@types/node": "^26.6.6",
     "husky": "^9.1.7",
-    "knip": "^6.45.0",
-    "lint-staged": "^17.6.0",
+    "knip": "^6.48.0",
+    "lint-staged": "^17.6.2",
     "prettier": "^3.9.10",
-    "turbo": "^2.11.10",
+    "turbo": "^2.11.13",
     "typescript": "^7.0.2"
   },
   "engines": {
@@ -50,5 +50,14 @@
   ],
   "lint-staged": {
     "*.{ts,tsx,md}": "prettier --write"
-  }
+  },
+  "trustedDependencies": [
+    "@parcel/watcher",
+    "@prisma/engines",
+    "@scarf/scarf",
+    "@swc/core",
+    "bcrypt",
+    "msgpackr-extract",
+    "prisma"
+  ]
 }
